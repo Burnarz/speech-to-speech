@@ -1204,6 +1204,15 @@ class ResponseHandler(RealtimeBaseHandler):
                     st.input_turn_by_call_id.pop(next(iter(st.input_turn_by_call_id)))
                 function_item_id = tool.id or _generate_id("item")
                 streamed = st.function_call_stream.pop(function_item_id, None)
+                if streamed is None and tool.call_id:
+                    # Providers may assign a different item id to the completed
+                    # call than the one that opened it; call_id is stable.
+                    stream_key = next(
+                        (key for key, entry in st.function_call_stream.items() if entry.get("call_id") == tool.call_id),
+                        None,
+                    )
+                    if stream_key is not None:
+                        streamed = st.function_call_stream.pop(stream_key)
                 if streamed is not None:
                     # Arguments were streamed onto this item: reuse its allocation
                     # instead of opening a second output item.

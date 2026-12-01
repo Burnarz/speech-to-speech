@@ -1,0 +1,35 @@
+--- a/s2s-realtime-client.js	2026-12-01 16:30:57.002324050 +0100
++++ b/s2s-realtime-client.js	2026-12-01 16:30:57.039259689 +0100
+@@ -288,7 +288,10 @@
+     return {
+       outputModalities: ["audio"],
+       providerData: {
+-        extensions: ["speech_to_speech.input_audio_transcription.snapshot"],
++        extensions: [
++          "speech_to_speech.input_audio_transcription.snapshot",
++          "speech_to_speech.function_call_arguments.progress",
++        ],
+       },
+       audio: {
+         input: {
+--- a/index.html	2026-12-01 16:30:57.006357871 +0100
++++ b/index.html	2026-12-01 16:30:57.039617498 +0100
+@@ -551,6 +551,6 @@
+     </dialog>
+ 
+     <script src="vendor/openai-realtime-agents.umd.js"></script>
+-    <script type="module" src="main.js?v=doc-panel-v11"></script>
++    <script type="module" src="main.js?v=doc-panel-v12"></script>
+   </body>
+ </html>
+--- a/main.js	2026-12-01 16:30:57.008018823 +0100
++++ b/main.js	2026-12-01 16:30:57.041155945 +0100
+@@ -17,7 +17,7 @@
+  * @typedef {S2sRealtimeClient} RealtimeClient
+  */
+ 
+-import { S2sRealtimeClient, normalizePlaybackBufferMs } from "./s2s-realtime-client.js?v=doc-panel-v11";
++import { S2sRealtimeClient, normalizePlaybackBufferMs } from "./s2s-realtime-client.js?v=doc-panel-v12";
+ import { $, escHtml, truncateError, DEBUG } from "./ui/dom.js";
+ import { ChatView } from "./ui/chat.js?v=doc-panel-v11";
+ import { ArtifactPanel } from "./ui/artifact.js?v=doc-panel-v7";

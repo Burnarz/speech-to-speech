@@ -100,6 +100,23 @@ def test_completed_part_reuses_streamed_item(service, conn_id):
     assert state.function_call_stream == {}  # stream entry consumed, not leaked
 
 
+def test_completed_part_reuses_item_when_provider_renames_id(service, conn_id):
+    _enable_progress_extension(service, conn_id)
+    service.dispatch_pipeline_event(conn_id, _start_event(item_id="fc_open"))
+    service.dispatch_pipeline_event(conn_id, _delta_event('{"title": "t"}', item_id="fc_open"))
+
+    # Strata-style providers may close the call under a different item id;
+    # call_id stays stable and must be the fallback join key.
+    events = service.dispatch_pipeline_event(conn_id, _completed_part(item_id="fc_renamed"))
+    added = [e for e in events if getattr(e, "type", None) == "response.output_item.added"]
+    assert added == []  # no second added despite the renamed id
+    done_args = [e for e in events if isinstance(e, ResponseFunctionCallArgumentsDoneEvent)]
+    assert len(done_args) == 1
+    assert done_args[0].item_id == "fc_open" and done_args[0].arguments == '{"title": "t"}'
+    state = service._state(conn_id)
+    assert state.function_call_stream == {}
+
+
 def test_completed_call_first_suppresses_late_start(service, conn_id):
     _enable_progress_extension(service, conn_id)
     events = service.dispatch_pipeline_event(conn_id, _completed_part())
