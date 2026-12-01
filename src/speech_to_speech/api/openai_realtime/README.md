@@ -104,6 +104,7 @@ flowchart LR
 | `response.output_audio_transcript.delta` | Incremental assistant transcript suffix for the current audio output item. |
 | `response.output_audio_transcript.done` | Full assistant transcript, emitted once when the output item closes. On cancellation, it contains the accumulated partial transcript. |
 | `response.function_call_arguments.done` | Tool call with `call_id`, `name`, and JSON `arguments`. |
+| `response.function_call_arguments.progress` | Raw `delta` of a function call's arguments while the model is still writing it, under the same `item_id`/`call_id`/`name`/`output_index` as its standard events (opt-in via `session.extensions` with `speech_to_speech.function_call_arguments.progress`; advisory only — the `done` event stays authoritative). |
 | `response.done` | Response finished: `completed`, `cancelled`, `incomplete`, or `failed`. See terminal status details below. |
 
 ### Optional viseme output

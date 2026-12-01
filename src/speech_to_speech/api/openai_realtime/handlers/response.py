@@ -40,6 +40,9 @@ from openai.types.realtime.response_content_part_added_event import Part as Adde
 from openai.types.realtime.response_content_part_done_event import Part as DoneContentPart
 
 from speech_to_speech.api.openai_realtime.handlers.base import RealtimeBaseHandler
+from speech_to_speech.api.openai_realtime.tool_call_stream import (
+    ResponseFunctionCallArgumentsProgressEvent,
+)
 from speech_to_speech.api.openai_realtime.tool_followup import (
     TOOL_FOLLOWUP_ACK_LIMIT,
     TOOL_FOLLOWUP_COVERED,
@@ -52,6 +55,7 @@ from speech_to_speech.LLM.chat import ChatItemError, add_supported_item
 from speech_to_speech.pipeline.events import (
     AssistantOutputEvent,
     AssistantResponseDoneEvent,
+    AssistantToolCallProgressEvent,
     AssistantToolCallReadyEvent,
     ResponseGenerationDoneEvent,
 )
@@ -180,6 +184,7 @@ class ResponseHandler(RealtimeBaseHandler):
         st.finished_function_call_indices = set()
         st.next_assistant_output_sequence = 0
         st.pending_early_tool_calls = {}
+        st.function_call_stream = {}
 
     @staticmethod
     def _prefetch_matches(event: ResponseCreateEvent) -> bool:
@@ -1198,11 +1203,18 @@ class ResponseHandler(RealtimeBaseHandler):
                 while len(st.input_turn_by_call_id) > 128:
                     st.input_turn_by_call_id.pop(next(iter(st.input_turn_by_call_id)))
                 function_item_id = tool.id or _generate_id("item")
-                output_idx, function_item_id = self._output_part_context(
-                    conn_id,
-                    "tool_call",
-                    preferred_item_id=function_item_id,
-                )
+                streamed = st.function_call_stream.pop(function_item_id, None)
+                if streamed is not None:
+                    # Arguments were streamed onto this item: reuse its allocation
+                    # instead of opening a second output item.
+                    output_idx = streamed["output_index"]
+                    function_item_id = streamed["item_id"]
+                else:
+                    output_idx, function_item_id = self._output_part_context(
+                        conn_id,
+                        "tool_call",
+                        preferred_item_id=function_item_id,
+                    )
                 st.response_usage.tool_calls += 1
                 pending_call = RealtimeConversationItemFunctionCall(
                     type="function_call",
@@ -1213,15 +1225,16 @@ class ResponseHandler(RealtimeBaseHandler):
                     arguments=tool.arguments,
                     status=tool.status or "completed",
                 )
-                events.append(
-                    ResponseOutputItemAddedEvent(
-                        type="response.output_item.added",
-                        event_id=self._next_event_id(),
-                        item=pending_call.model_copy(update={"arguments": "", "status": "in_progress"}),
-                        output_index=output_idx,
-                        response_id=resp_id,
+                if streamed is None:
+                    events.append(
+                        ResponseOutputItemAddedEvent(
+                            type="response.output_item.added",
+                            event_id=self._next_event_id(),
+                            item=pending_call.model_copy(update={"arguments": "", "status": "in_progress"}),
+                            output_index=output_idx,
+                            response_id=resp_id,
+                        )
                     )
-                )
                 events.append(
                     ResponseFunctionCallArgumentsDoneEvent(
                         type="response.function_call_arguments.done",
@@ -1290,6 +1303,94 @@ class ResponseHandler(RealtimeBaseHandler):
                 _early_tool_call=True,
             )
             events.extend(emitted)
+        return events
+
+    def on_assistant_tool_call_progress(
+        self,
+        conn_id: str,
+        event: AssistantToolCallProgressEvent,
+    ) -> list[ServerEvent]:
+        """Stream a still-open function call's arguments to opted-in clients.
+
+        Requires the ``speech_to_speech.function_call_arguments.progress``
+        session extension. ``start`` opens the output item (empty arguments,
+        ``in_progress``) exactly as the standard path would, allocating the
+        item id and output index the completed part later reuses; ``delta``
+        appends raw argument text under that same item. The standard
+        ``response.function_call_arguments.done`` event remains the
+        authoritative full payload, so progress lost to a stale turn, a held
+        send loop or a late completion is self-healing.
+        """
+        st = self._state(conn_id)
+        if not st.runtime_config.function_call_arguments_progress_enabled:
+            return []
+        events: list[ServerEvent] = []
+        if event.phase == "start":
+            if not event.name or not event.item_id:
+                return []
+            # The completed part may already have been exposed (TTS path can
+            # overtake the side queue): never open an item twice.
+            for call in st.pending_function_calls.values():
+                if call.id == event.item_id and call.status != "in_progress":
+                    return []
+            if event.item_id in st.function_call_stream:
+                return []
+            response_was_missing = st.current_response_id is None
+            resp_id, _ = self._ensure_response(conn_id, event.response_key)
+            output_idx, item_id = self._output_part_context(
+                conn_id,
+                "tool_call",
+                preferred_item_id=event.item_id,
+            )
+            st.function_call_stream[event.item_id] = {
+                "output_index": output_idx,
+                "item_id": item_id,
+                "call_id": event.call_id,
+                "name": event.name,
+                "response_id": resp_id,
+            }
+            if response_was_missing:
+                events.append(
+                    ResponseCreatedEvent(
+                        type="response.created",
+                        event_id=self._next_event_id(),
+                        response=self._build_response(conn_id, "in_progress"),
+                    )
+                )
+            events.append(
+                ResponseOutputItemAddedEvent(
+                    type="response.output_item.added",
+                    event_id=self._next_event_id(),
+                    item=RealtimeConversationItemFunctionCall(
+                        type="function_call",
+                        object="realtime.item",
+                        id=item_id,
+                        call_id=event.call_id,
+                        name=event.name,
+                        arguments="",
+                        status="in_progress",
+                    ),
+                    output_index=output_idx,
+                    response_id=resp_id,
+                )
+            )
+            return events
+        streamed = st.function_call_stream.get(event.item_id)
+        if streamed is None or not event.delta:
+            # No open item for these bytes (extension arrived late, the call
+            # already completed, or progress was dropped): the done event covers it.
+            return []
+        events.append(
+            ResponseFunctionCallArgumentsProgressEvent(
+                event_id=self._next_event_id(),
+                item_id=streamed["item_id"],
+                call_id=streamed["call_id"],
+                name=streamed["name"],
+                delta=event.delta,
+                output_index=streamed["output_index"],
+                response_id=streamed["response_id"],
+            )
+        )
         return events
 
     def on_assistant_response_done(

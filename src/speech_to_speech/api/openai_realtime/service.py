@@ -65,11 +65,15 @@ from speech_to_speech.api.openai_realtime.input_state import (
     SpeechToSpeechInputAudioTranscriptionSnapshotEvent,
 )
 from speech_to_speech.api.openai_realtime.runtime_config import RuntimeConfig
+from speech_to_speech.api.openai_realtime.tool_call_stream import (
+    ResponseFunctionCallArgumentsProgressEvent,
+)
 from speech_to_speech.api.openai_realtime.visemes import SpeechToSpeechVisemesEvent
 from speech_to_speech.LLM.chat import Chat, make_user_audio_message, make_user_message
 from speech_to_speech.pipeline.events import (
     AssistantOutputEvent,
     AssistantResponseDoneEvent,
+    AssistantToolCallProgressEvent,
     AssistantToolCallReadyEvent,
     AudioInputCompletedEvent,
     PartialTranscriptionEvent,
@@ -103,6 +107,7 @@ _TURN_OUTPUT_EVENTS = (
     AssistantOutputEvent,
     AssistantResponseDoneEvent,
     AssistantToolCallReadyEvent,
+    AssistantToolCallProgressEvent,
     ResponseGenerationDoneEvent,
     ResponseFailedEvent,
 )
@@ -162,6 +167,7 @@ ServerEvent = Union[
     ResponseContentPartAddedEvent,
     ResponseContentPartDoneEvent,
     ResponseFunctionCallArgumentsDoneEvent,
+    ResponseFunctionCallArgumentsProgressEvent,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseTextDeltaEvent,
@@ -281,6 +287,11 @@ class ConnState(BaseModel):
     # Keyed by output index so response.done can preserve interleaving with
     # assistant message items.
     pending_function_calls: dict[int, RealtimeConversationItemFunctionCall] = Field(default_factory=dict)
+    # Streaming function-call arguments opened before the call completes:
+    # provider item id -> {"output_index", "item_id", "call_id", "name", "response_id"}.
+    # The completed part path reuses this allocation instead of opening a second
+    # output item, and the map is cleared when the response ends.
+    function_call_stream: dict[str, dict] = Field(default_factory=dict)
     # Function items normally finish with their arguments; explicitly
     # in-progress items finish only when the enclosing response terminates.
     finished_function_call_indices: set[int] = Field(default_factory=set)
@@ -399,6 +410,7 @@ class RealtimeService:
             AudioInputCompletedEvent: self._on_audio_input_completed,
             ResponseGenerationDoneEvent: self.response.on_response_generation_done,
             AssistantToolCallReadyEvent: self.response.on_assistant_tool_call_ready,
+            AssistantToolCallProgressEvent: self.response.on_assistant_tool_call_progress,
             ResponseFailedEvent: self._on_response_failed,
         }
 
@@ -614,7 +626,7 @@ class RealtimeService:
         if isinstance(event, TokenUsageEvent):
             return self._on_token_usage(conn_id, event)
 
-        if isinstance(event, (AssistantOutputEvent, AssistantToolCallReadyEvent)):
+        if isinstance(event, (AssistantOutputEvent, AssistantToolCallReadyEvent, AssistantToolCallProgressEvent)):
             # A TTS failure can overtake assistant content that the LLM already
             # queued for the same response. Do not publish text or tools after
             # that response has been marked failed.

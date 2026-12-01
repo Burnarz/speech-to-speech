@@ -4,6 +4,9 @@ from openai.types.realtime.realtime_audio_config_input import RealtimeAudioConfi
 from openai.types.realtime.realtime_audio_config_output import RealtimeAudioConfigOutput
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from speech_to_speech.api.openai_realtime.tool_call_stream import (
+    FUNCTION_CALL_ARGUMENTS_PROGRESS_EXTENSION,
+)
 from speech_to_speech.LLM.chat import Chat
 
 
@@ -98,6 +101,15 @@ class RuntimeConfig(BaseModel):
             isinstance(extensions, (list, tuple, set))
             and "speech_to_speech.input_audio_transcription.snapshot" in extensions
         )
+
+    @property
+    def function_call_arguments_progress_enabled(self) -> bool:
+        """Whether the client has opted in to streamed function-call arguments.
+
+        Reads 'extensions' from the session config. Defaults to 'False'.
+        """
+        extensions = getattr(self.session, "extensions", None)
+        return isinstance(extensions, (list, tuple, set)) and FUNCTION_CALL_ARGUMENTS_PROGRESS_EXTENSION in extensions
 
     def apply_session_update(self, update: RealtimeSessionCreateRequest) -> None:
         """Merge non-None, explicitly-set fields from 'update' into the
