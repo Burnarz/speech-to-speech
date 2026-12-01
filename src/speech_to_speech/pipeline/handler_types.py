@@ -18,6 +18,7 @@ from speech_to_speech.pipeline.messages import (
     EndOfResponse,
     GenerateResponseRequest,
     LLMResponseChunk,
+    LLMToolCallProgress,
     PartialTranscription,
     TTSInput,
     TokenUsage,
@@ -38,7 +39,7 @@ STTOut: TypeAlias = PartialTranscription | Transcription | TranscriptionFailure
 
 # ── LLM stage ─────────────────────────────────────────────────────────
 LLMIn: TypeAlias = GenerateResponseRequest
-LLMOut: TypeAlias = LLMResponseChunk | TokenUsage | EndOfResponse
+LLMOut: TypeAlias = LLMResponseChunk | LLMToolCallProgress | TokenUsage | EndOfResponse
 
 # ── TTS stage ─────────────────────────────────────────────────────────
 TTSIn: TypeAlias = TTSInput | EndOfResponse

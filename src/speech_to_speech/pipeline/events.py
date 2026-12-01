@@ -162,6 +162,27 @@ class AssistantToolCallReadyEvent(PipelineEvent):
     response_key: str | None = Field(default=None, exclude=True, repr=False)
 
 
+class AssistantToolCallProgressEvent(PipelineEvent):
+    """Progressive side channel for a function call the provider is still writing.
+
+    Display-only: carries the streamed arguments so clients can render a growing
+    tool-call payload before the completed part arrives. Progress dropped here is
+    self-healing, the standard ``function_call_arguments.done`` event still
+    delivers the authoritative full arguments.
+    """
+
+    type: Literal["assistant_tool_call_progress"] = "assistant_tool_call_progress"
+    phase: Literal["start", "delta"]
+    item_id: str
+    call_id: str = ""
+    name: str = ""
+    delta: str = ""
+    turn_id: str | None = None
+    turn_revision: int | None = None
+    cancel_generation: int | None = None
+    response_key: str | None = Field(default=None, exclude=True, repr=False)
+
+
 class TokenUsageEvent(PipelineEvent):
     type: Literal["token_usage"] = "token_usage"
     input_tokens: int = 0

@@ -114,6 +114,25 @@ class AssistantToolCallPart(BaseModel):
     tool: ResponseFunctionToolCall
 
 
+class LLMToolCallProgress(PipelineMessage):
+    """Streaming function-call arguments while the model is still writing the call.
+
+    Display-only side channel: it never reaches TTS or history. The completed
+    :class:`AssistantToolCallPart` stays the authoritative record of the call.
+    """
+
+    tag: Literal["llm_tool_call_progress"] = "llm_tool_call_progress"
+    phase: Literal["start", "delta"]
+    item_id: str
+    call_id: str = ""
+    name: str = ""
+    delta: str = ""
+    turn_id: str | None = None
+    turn_revision: int | None = None
+    cancel_generation: int | None = None
+    response_key: str | None = None
+
+
 AssistantOutputPart: TypeAlias = Annotated[
     AssistantTextPart | AssistantToolCallPart,
     Field(discriminator="type"),
