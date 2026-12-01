@@ -276,7 +276,8 @@ class ResponsesApiModelHandler(BaseOpenAICompatibleHandler):
             else:
                 logger.warning(f"Not supported message type: {message.type}")
 
-    def _tool_call(self, item: ResponseFunctionToolCall, replacement_ids: tuple[str, str] | None = None) -> ToolCall:
+    @staticmethod
+    def _tool_call(item: ResponseFunctionToolCall, replacement_ids: tuple[str, str] | None = None) -> ToolCall:
         # Realtime clients keep their existing local identifiers; manual
         # Responses replay uses the untouched provider payload instead. When a
         # stream already announced this call, reuse the ids handed out then.

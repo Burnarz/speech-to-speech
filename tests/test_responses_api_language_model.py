@@ -51,6 +51,7 @@ from speech_to_speech.pipeline.messages import (
     EndOfResponse,
     GenerateResponseRequest,
     LLMResponseChunk,
+    LLMToolCallProgress,
     ResponsePrefetchTransaction,
     TokenUsage,
 )
@@ -2001,3 +2002,39 @@ def test_stream_events_skip_argument_deltas_without_item_or_text():
         if not isinstance(e, ProviderResponseEnd)
     ]
     assert out == []
+
+
+def test_announcement_is_spoken_when_the_model_opens_a_call():
+    # The announcement sentence is the splitter's trailing sentence, which it
+    # would otherwise hold until the arguments finish streaming. Opening the
+    # call proves the announcement is final: it must reach TTS immediately.
+    handler = _make_handler()
+    completed_item = ResponseFunctionToolCall(
+        type="function_call",
+        call_id="call_1",
+        name="show_document",
+        arguments='{"content": "x"}',
+        id="fc_1",
+        status="completed",
+    )
+    streamed_events = [
+        _make_text_delta_event("Je t'affiche la recette. "),
+        _make_item_added_function_call_event(),
+        _make_arguments_delta_event('{"content": '),
+        _make_arguments_delta_event('"x"}'),
+        ResponseOutputItemDoneEvent(
+            type="response.output_item.done", output_index=0, sequence_number=9, item=completed_item
+        ),
+    ]
+    handler.client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: _make_stream(streamed_events)))
+    request = _make_request("Montre-moi une recette")
+
+    outputs = list(handler.process(request))
+    progress_at = [i for i, o in enumerate(outputs) if isinstance(o, LLMToolCallProgress)]
+    announcement_at = [
+        i for i, o in enumerate(outputs) if isinstance(o, LLMResponseChunk) and "recette" in (o.text or "")
+    ]
+    assert announcement_at and progress_at
+    assert announcement_at[0] < progress_at[0]  # spoken before the streamed call, not after it
+    assert outputs[announcement_at[0]].text == "Je t'affiche la recette."
+    assert [o.phase for o in outputs if isinstance(o, LLMToolCallProgress)] == ["start", "delta", "delta"]

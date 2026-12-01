@@ -681,6 +681,15 @@ class BaseOpenAICompatibleHandler(BaseHandler[LLMIn, LLMOut], ABC):
                     cancelled = True
                     break
                 if isinstance(event, ToolCallStart):
+                    # The model has committed to a call, so any pending spoken
+                    # text (its announcement) is final: speak it now instead of
+                    # holding the sentence until the arguments finish streaming.
+                    if printable_text.strip():
+                        sentence_batch.append(remove_markdown(printable_text.strip()))
+                        printable_text = ""
+                    if sentence_batch:
+                        yield from _flush(sentence_batch)
+                        sentence_batch = []
                     yield LLMToolCallProgress(
                         phase="start",
                         item_id=event.item_id,
