@@ -17,6 +17,7 @@ from speech_to_speech.pipeline.cancel_scope import CancelScope
 from speech_to_speech.pipeline.events import (
     AssistantOutputEvent,
     AssistantResponseDoneEvent,
+    AssistantToolCallProgressEvent,
     AssistantToolCallReadyEvent,
     ResponseFailedEvent,
     ResponseGenerationDoneEvent,
@@ -31,6 +32,7 @@ from speech_to_speech.pipeline.messages import (
     EndOfResponse,
     GenerateResponseRequest,
     LLMResponseChunk,
+    LLMToolCallProgress,
     ResponsePrefetchTransaction,
     TokenUsage,
     TTSInput,
@@ -807,4 +809,29 @@ def test_confirmed_reopen_drops_held_output():
     assert done.wait(1.0)
     thread.join(timeout=1.0)
 
+    assert outputs == []
+
+
+def test_tool_call_progress_goes_to_side_queue_and_not_to_tts():
+    side_events = Queue()
+    processor = LMOutputProcessor.__new__(LMOutputProcessor)
+    processor.setup(speculative_turns=None, text_output_queue=side_events)
+
+    ordered = list(
+        processor.process(LLMToolCallProgress(phase="start", item_id="fc_1", call_id="call_1", name="show_document"))
+    )
+    ordered += list(processor.process(LLMToolCallProgress(phase="delta", item_id="fc_1", delta='{"ti')))
+
+    assert ordered == []  # never on the ordered TTS path
+    first = side_events.get_nowait()
+    second = side_events.get_nowait()
+    assert [type(e) for e in (first, second)] == [AssistantToolCallProgressEvent, AssistantToolCallProgressEvent]
+    assert first.phase == "start" and first.name == "show_document" and first.call_id == "call_1"
+    assert second.phase == "delta" and second.delta == '{"ti'
+
+
+def test_tool_call_progress_without_side_queue_is_dropped():
+    processor = LMOutputProcessor.__new__(LMOutputProcessor)
+    processor.setup(speculative_turns=None, text_output_queue=None)
+    outputs = list(processor.process(LLMToolCallProgress(phase="start", item_id="fc_1", name="show_document")))
     assert outputs == []

@@ -19,6 +19,7 @@ from speech_to_speech.pipeline import language_detection
 from speech_to_speech.pipeline.events import (
     AssistantOutputEvent,
     AssistantResponseDoneEvent,
+    AssistantToolCallProgressEvent,
     AssistantToolCallReadyEvent,
     PipelineEvent,
     ResponseFailedEvent,
@@ -31,6 +32,7 @@ from speech_to_speech.pipeline.messages import (
     AssistantToolCallPart,
     EndOfResponse,
     LLMResponseChunk,
+    LLMToolCallProgress,
     TokenUsage,
     TTSInput,
 )
@@ -205,6 +207,30 @@ class LMOutputProcessor(BaseHandler[LLMOut, TTSIn | PipelineEvent]):
                 response_key=response_key,
             )
             self._reset_response()
+            return
+
+        if isinstance(lm_output, LLMToolCallProgress):
+            # Side channel for a call still being written: like
+            # AssistantToolCallReadyEvent it must not wait behind TTS, the panel
+            # fills at the model's pace while audio plays at the voice's pace.
+            # Never TTS, never history; dropping it on a stale turn is safe
+            # because the completed part follows in model order.
+            if not self._turn_output_allowed(lm_output.turn_id, lm_output.turn_revision):
+                return
+            if self.text_output_queue is not None:
+                self.text_output_queue.put(
+                    AssistantToolCallProgressEvent(
+                        phase=lm_output.phase,
+                        item_id=lm_output.item_id,
+                        call_id=lm_output.call_id,
+                        name=lm_output.name,
+                        delta=lm_output.delta,
+                        turn_id=lm_output.turn_id,
+                        turn_revision=lm_output.turn_revision,
+                        cancel_generation=lm_output.cancel_generation,
+                        response_key=self._start_response(lm_output.response_key),
+                    )
+                )
             return
 
         if not isinstance(lm_output, LLMResponseChunk):
