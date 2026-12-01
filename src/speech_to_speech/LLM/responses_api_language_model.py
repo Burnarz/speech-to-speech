@@ -202,6 +202,10 @@ class ResponsesApiModelHandler(BaseOpenAICompatibleHandler):
     def _iter_stream_events(self, api_response: Stream) -> Iterator[ProviderEvent]:
         saw_terminal = False
         history_item_ids: dict[int, str] = {}
+        # Realtime ids for a function call are allocated once, when the call is
+        # first announced, and reused for its deltas and its completed part so
+        # every phase carries the same item_id/call_id on the wire.
+        fc_local_ids: dict[int, tuple[str, str]] = {}
         for raw_event in api_response:
             if isinstance(raw_event, ResponseTextDeltaEvent):
                 yield TextDelta(text=raw_event.delta)
@@ -211,16 +215,19 @@ class ResponsesApiModelHandler(BaseOpenAICompatibleHandler):
                 # and stream its arguments below.
                 added = raw_event.item
                 if isinstance(added, ResponseFunctionToolCall) and added.id:
-                    yield ToolCallStart(item_id=added.id, call_id=added.call_id, name=added.name)
+                    ids = (_generate_id("fc"), _generate_id("call"))
+                    fc_local_ids[raw_event.output_index] = ids
+                    yield ToolCallStart(item_id=ids[0], call_id=ids[1], name=added.name)
             elif isinstance(raw_event, ResponseFunctionCallArgumentsDeltaEvent):
                 if raw_event.item_id and raw_event.delta:
-                    yield ToolCallArgsDelta(item_id=raw_event.item_id, delta=raw_event.delta)
+                    ids = fc_local_ids.get(raw_event.output_index)
+                    yield ToolCallArgsDelta(item_id=ids[0] if ids else raw_event.item_id, delta=raw_event.delta)
             elif isinstance(raw_event, ResponseOutputItemDoneEvent):
                 item = raw_event.item
                 if isinstance(item, ResponseFunctionToolCall):
                     if item.status == "incomplete":
                         continue
-                    event = self._tool_call(item)
+                    event = self._tool_call(item, replacement_ids=fc_local_ids.pop(raw_event.output_index, None))
                     assert event.item.id is not None
                     history_item_ids[raw_event.output_index] = event.item.id
                     yield event
@@ -269,12 +276,13 @@ class ResponsesApiModelHandler(BaseOpenAICompatibleHandler):
             else:
                 logger.warning(f"Not supported message type: {message.type}")
 
-    @staticmethod
-    def _tool_call(item: ResponseFunctionToolCall) -> ToolCall:
+    def _tool_call(self, item: ResponseFunctionToolCall, replacement_ids: tuple[str, str] | None = None) -> ToolCall:
         # Realtime clients keep their existing local identifiers; manual
-        # Responses replay uses the untouched provider payload instead.
+        # Responses replay uses the untouched provider payload instead. When a
+        # stream already announced this call, reuse the ids handed out then.
+        new_id, new_call_id = replacement_ids or (_generate_id("fc"), _generate_id("call"))
         return ToolCall(
-            item=item.model_copy(update={"id": _generate_id("fc"), "call_id": _generate_id("call")}),
+            item=item.model_copy(update={"id": new_id, "call_id": new_call_id}),
             response_item=item,
         )
 

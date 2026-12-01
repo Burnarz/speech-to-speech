@@ -1948,9 +1948,47 @@ def test_stream_events_forward_open_call_identity_and_argument_deltas():
         if not isinstance(e, ProviderResponseEnd)
     ]
     assert [type(e) for e in out] == [ToolCallStart, ToolCallArgsDelta, ToolCallArgsDelta]
-    assert out[0].item_id == "fc_1" and out[0].call_id == "call_1" and out[0].name == "show_document"
-    assert out[1].item_id == "fc_1" and out[1].delta == '{"ti'
-    assert out[2].delta == 'tle": "x"}'
+    start = out[0]
+    assert start.name == "show_document"
+    assert start.item_id and start.item_id != "fc_1"  # realtime ids are minted locally
+    assert start.call_id and start.call_id != "call_1"
+    # Deltas join the same ids as the open event.
+    assert out[1].item_id == start.item_id and out[1].delta == '{"ti'
+    assert out[2].item_id == start.item_id and out[2].delta == 'tle": "x"}'
+
+
+def test_stream_events_reuse_open_ids_on_the_completed_call():
+    handler = object.__new__(ResponsesApiModelHandler)
+    done_event = ResponseOutputItemDoneEvent(
+        type="response.output_item.done",
+        output_index=0,
+        sequence_number=3,
+        item=ResponseFunctionToolCall(
+            type="function_call",
+            call_id="call_1",
+            name="show_document",
+            arguments='{"ti',
+            id="fc_1",
+            status="completed",
+        ),
+    )
+    out = [
+        e
+        for e in handler._iter_stream_events(
+            iter(
+                [
+                    _make_item_added_function_call_event(),
+                    _make_arguments_delta_event('{"ti'),
+                    done_event,
+                ]
+            )
+        )
+        if not isinstance(e, ProviderResponseEnd)
+    ]
+    start, _delta, done = out
+    assert isinstance(done, ToolCall)
+    assert done.item.id == start.item_id and done.item.call_id == start.call_id
+    assert done.response_item.id == "fc_1"  # history keeps the untouched provider payload
 
 
 def test_stream_events_skip_argument_deltas_without_item_or_text():
