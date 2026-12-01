@@ -52,6 +52,7 @@ from speech_to_speech.pipeline.history import ResponseHistory
 from speech_to_speech.pipeline.messages import (
     EndOfResponse,
     LLMResponseChunk,
+    LLMToolCallProgress,
     ResponseIncompleteReason,
     ResponsePrefetchTransaction,
     TokenUsage,
@@ -108,6 +109,21 @@ class ToolCall(BaseModel):
     response_item: ResponseFunctionToolCall | None = None
 
 
+class ToolCallStart(BaseModel):
+    """A function-call item the provider began streaming (arguments incomplete)."""
+
+    item_id: str
+    call_id: str
+    name: str
+
+
+class ToolCallArgsDelta(BaseModel):
+    """Raw argument text streamed for a function-call item that is still open."""
+
+    item_id: str
+    delta: str
+
+
 class Usage(BaseModel):
     """Token accounting for the turn."""
 
@@ -125,7 +141,16 @@ class ProviderResponseEnd(BaseModel):
     history_item_order: list[str] | None = None
 
 
-ProviderEvent = TextDelta | AssistantMessage | ToolCall | ResponseReasoningItem | Usage | ProviderResponseEnd
+ProviderEvent = (
+    TextDelta
+    | AssistantMessage
+    | ToolCall
+    | ToolCallStart
+    | ToolCallArgsDelta
+    | ResponseReasoningItem
+    | Usage
+    | ProviderResponseEnd
+)
 SerializeFn = Callable[[Chat], Any]
 RequestFn = Callable[[Any, dict[str, Any]], Any]
 EventIteratorFn = Callable[[Any], Iterator[ProviderEvent]]
@@ -644,6 +669,38 @@ class BaseOpenAICompatibleHandler(BaseHandler[LLMIn, LLMOut], ABC):
                     yield from _flush(sentence_batch)
                     sentence_batch = []
                 yield from self._record_tool_call(state, turn, event)
+            elif isinstance(event, (ToolCallStart, ToolCallArgsDelta)):
+                # Display-only side channel: streamed arguments for a call that is
+                # still open. Never TTS, never history, never a tool execution.
+                # Progress lost here (stale turn, dropped gate) is self-healing:
+                # the completed ToolCall below still carries every argument.
+                if state.ending.status != "completed":
+                    continue
+                if not self._turn_output_allowed(turn.turn_id, turn.turn_revision):
+                    logger.info("LLM generation cancelled (stale speculative turn)")
+                    cancelled = True
+                    break
+                if isinstance(event, ToolCallStart):
+                    yield LLMToolCallProgress(
+                        phase="start",
+                        item_id=event.item_id,
+                        call_id=event.call_id,
+                        name=event.name,
+                        turn_id=turn.turn_id,
+                        turn_revision=turn.turn_revision,
+                        cancel_generation=turn.gen,
+                        response_key=turn.response_key,
+                    )
+                else:
+                    yield LLMToolCallProgress(
+                        phase="delta",
+                        item_id=event.item_id,
+                        delta=event.delta,
+                        turn_id=turn.turn_id,
+                        turn_revision=turn.turn_revision,
+                        cancel_generation=turn.gen,
+                        response_key=turn.response_key,
+                    )
             elif isinstance(event, TextDelta):
                 if not turn.wants_audio:
                     # Text-only: forward verbatim. Keep every character (no

@@ -13,8 +13,10 @@ from openai.types.responses import (
     ResponseCompletedEvent,
     ResponseErrorEvent,
     ResponseFailedEvent,
+    ResponseFunctionCallArgumentsDeltaEvent,
     ResponseFunctionToolCall,
     ResponseIncompleteEvent,
+    ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseOutputMessage,
     ResponseReasoningItem,
@@ -29,6 +31,8 @@ from speech_to_speech.LLM.base_openai_compatible_language_model import (
     ProviderResponseEnd,
     TextDelta,
     ToolCall,
+    ToolCallArgsDelta,
+    ToolCallStart,
     Usage,
 )
 from speech_to_speech.LLM.chat import Chat
@@ -201,6 +205,16 @@ class ResponsesApiModelHandler(BaseOpenAICompatibleHandler):
         for raw_event in api_response:
             if isinstance(raw_event, ResponseTextDeltaEvent):
                 yield TextDelta(text=raw_event.delta)
+            elif isinstance(raw_event, ResponseOutputItemAddedEvent):
+                # A function call the provider announced while still writing it:
+                # carry its identity early so the realtime side can open the item
+                # and stream its arguments below.
+                added = raw_event.item
+                if isinstance(added, ResponseFunctionToolCall) and added.id:
+                    yield ToolCallStart(item_id=added.id, call_id=added.call_id, name=added.name)
+            elif isinstance(raw_event, ResponseFunctionCallArgumentsDeltaEvent):
+                if raw_event.item_id and raw_event.delta:
+                    yield ToolCallArgsDelta(item_id=raw_event.item_id, delta=raw_event.delta)
             elif isinstance(raw_event, ResponseOutputItemDoneEvent):
                 item = raw_event.item
                 if isinstance(item, ResponseFunctionToolCall):

@@ -19,7 +19,9 @@ from openai.types.realtime.realtime_response_create_params import RealtimeRespon
 from openai.types.responses import (
     Response,
     ResponseCompletedEvent,
+    ResponseFunctionCallArgumentsDeltaEvent,
     ResponseFunctionToolCall,
+    ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseOutputMessage,
     ResponseReasoningItem,
@@ -29,7 +31,14 @@ from openai.types.responses.response_output_text import ResponseOutputText
 
 import speech_to_speech.LLM.base_openai_compatible_language_model as base_openai_compatible_language_model
 from speech_to_speech.api.openai_realtime.runtime_config import RuntimeConfig
-from speech_to_speech.LLM.base_openai_compatible_language_model import WARMUP_MAX_RETRIES, ToolCall, Usage
+from speech_to_speech.LLM.base_openai_compatible_language_model import (
+    WARMUP_MAX_RETRIES,
+    ProviderResponseEnd,
+    ToolCall,
+    ToolCallArgsDelta,
+    ToolCallStart,
+    Usage,
+)
 from speech_to_speech.LLM.chat import (
     AUDIO_INPUT_HISTORY_PLACEHOLDER,
     Chat,
@@ -1895,3 +1904,62 @@ def test_responses_backend_keeps_injected_context_with_session_instructions():
         assert prompt.count("CURRENT CHAT SNAPSHOT") == 1
         assert request.runtime_config.chat.init_chat_message is snapshot
         assert snapshot.content[0].text == "CURRENT CHAT SNAPSHOT"
+
+
+def _make_item_added_function_call_event(item_id="fc_1", call_id="call_1", name="show_document"):
+    return ResponseOutputItemAddedEvent(
+        type="response.output_item.added",
+        output_index=0,
+        sequence_number=1,
+        item=ResponseFunctionToolCall(
+            type="function_call",
+            call_id=call_id,
+            name=name,
+            arguments="",
+            id=item_id,
+            status="in_progress",
+        ),
+    )
+
+
+def _make_arguments_delta_event(delta, item_id="fc_1"):
+    return ResponseFunctionCallArgumentsDeltaEvent(
+        type="response.function_call_arguments.delta",
+        item_id=item_id,
+        output_index=0,
+        sequence_number=2,
+        delta=delta,
+    )
+
+
+def test_stream_events_forward_open_call_identity_and_argument_deltas():
+    handler = object.__new__(ResponsesApiModelHandler)
+    out = [
+        e
+        for e in handler._iter_stream_events(
+            iter(
+                [
+                    _make_item_added_function_call_event(),
+                    _make_arguments_delta_event('{"ti'),
+                    _make_arguments_delta_event('tle": "x"}'),
+                ]
+            )
+        )
+        if not isinstance(e, ProviderResponseEnd)
+    ]
+    assert [type(e) for e in out] == [ToolCallStart, ToolCallArgsDelta, ToolCallArgsDelta]
+    assert out[0].item_id == "fc_1" and out[0].call_id == "call_1" and out[0].name == "show_document"
+    assert out[1].item_id == "fc_1" and out[1].delta == '{"ti'
+    assert out[2].delta == 'tle": "x"}'
+
+
+def test_stream_events_skip_argument_deltas_without_item_or_text():
+    handler = object.__new__(ResponsesApiModelHandler)
+    out = [
+        e
+        for e in handler._iter_stream_events(
+            iter([_make_arguments_delta_event("", item_id="fc_1"), _make_arguments_delta_event("x", item_id="")])
+        )
+        if not isinstance(e, ProviderResponseEnd)
+    ]
+    assert out == []
